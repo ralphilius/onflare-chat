@@ -6,7 +6,7 @@
  *   npm run e2e        # in another
  *
  * Covers: init -> ready -> visitor message -> dev agent reply -> reconnect
- * resume with history.
+ * resume with history -> same email in a new session stays separate.
  */
 const BASE = process.env.WORKER_URL ?? "http://localhost:8787";
 const WS = BASE.replace(/^http/, "ws");
@@ -90,17 +90,45 @@ if (!texts.includes("hello from e2e") || !texts.includes("hi visitor, agent here
 console.log("resume replayed history:", texts.length, "messages");
 ws2.close();
 
-// --- thread reuse by email ----------------------------------------------------
-const ws3 = await open(`${WS}/api/ws`);
-const ready3P = once(ws3, "ready");
-ws3.send(JSON.stringify({
+// --- same email, different session --------------------------------------------
+const first = await open(`${WS}/api/ws?session=${ready.sessionId}`);
+const firstReadyP = once(first, "ready");
+first.send(JSON.stringify({
+  type: "init",
+  data: { name: "E2E Tester", email: "e2e@example.com" },
+}));
+await firstReadyP;
+
+const other = await open(`${WS}/api/ws`);
+const otherReadyP = once(other, "ready");
+other.send(JSON.stringify({
   type: "init",
   data: { name: "E2E Tester Again", email: "e2e@example.com" },
 }));
-const ready3 = await ready3P;
-const hist = await fetch(`${BASE}/api/dev/thread/${ready3.sessionId}`).then((r) => r.json());
-console.log("same-email session ok:", ready3.sessionId.slice(0, 12) + "…");
-ws3.close();
+const otherReady = await otherReadyP;
+if (otherReady.sessionId === ready.sessionId) fail("expected a different session");
+if (otherReady.history?.length !== 0) fail("second session received history");
+
+const sessions = await fetch(`${BASE}/api/dev/sessions`).then((r) => r.json());
+const threadOf = (id) => sessions.find((s) => s.sessionId === id)?.threadId;
+if (!threadOf(ready.sessionId) || !threadOf(otherReady.sessionId)) fail("session missing from list");
+if (threadOf(ready.sessionId) === threadOf(otherReady.sessionId)) fail("sessions share a thread");
+
+const leaked = [];
+other.addEventListener("message", (ev) => leaked.push(ev.data));
+const firstInboundP = once(first, "message");
+const secondReplyRes = await fetch(`${BASE}/api/dev/thread/${ready.sessionId}/reply`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ text: "for the first session", agentName: "E2E Agent" }),
+});
+if (!secondReplyRes.ok) fail(`dev reply endpoint ${secondReplyRes.status}`);
+if ((await firstInboundP).text !== "for the first session") fail("first session missed its reply");
+await sleep(500);
+if (leaked.length) fail("second session received the first session's reply");
+console.log("same email, separate threads:", otherReady.sessionId.slice(0, 12) + "…");
+first.close();
+other.close();
 
 console.log("\nAll e2e checks passed.");
 process.exit(0);

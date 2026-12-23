@@ -47,15 +47,3 @@ export function validateMessageText(input: unknown): Validated<string> {
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
-
-/** Turn a free-form email into a storage-safe map key. */
-export async function emailKey(email: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(normalizeEmail(email)),
-  );
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 32);
-}
