@@ -393,7 +393,7 @@ test("another session with the same email gets its own thread and none of the fi
   try {
     const first = await connect("first");
     await first.say("where is my order?");
-    const second = await connect("second", "Mallory");
+    const second = await connect("second", "Grace");
 
     assert.notEqual(second.threadId, first.threadId);
     assert.equal(tg.calls.filter((c) => c === "createForumTopic").length, 2);
@@ -401,7 +401,7 @@ test("another session with the same email gets its own thread and none of the fi
 
     await teamReply(first.threadId, "for the first visitor");
     assert.deepEqual(second.replies(), []);
-    assert.deepEqual((await connect("second", "Mallory")).ready?.data?.history, []);
+    assert.deepEqual((await connect("second", "Grace")).ready?.data?.history, []);
   } finally {
     tg.restore();
   }
@@ -411,7 +411,7 @@ test("the first visitor keeps receiving replies and writing after the same email
   const { tg, connect, teamReply } = telegramWorld();
   try {
     const first = await connect("first");
-    const second = await connect("second", "Mallory");
+    const second = await connect("second", "Grace");
 
     await teamReply(first.threadId, "reply one");
     await first.say("thanks");
@@ -431,7 +431,7 @@ test("the same session keeps its thread on re-init and reconnect", async () => {
     const first = await connect("first");
     await first.say("hello");
     await first.do_.webSocketMessage(first.ws as never, INIT());
-    await connect("second", "Mallory");
+    await connect("second", "Grace");
     const again = await connect("first");
 
     assert.equal(again.threadId, first.threadId);

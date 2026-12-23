@@ -17,10 +17,7 @@ export interface InboxAdapter {
   /** true if threadId was created by this adapter. */
   ownsThread(threadId: string): boolean;
 
-  /**
-   * Create a thread/topic for this chat session and return its id. Never return
-   * another session's thread: the visitor's email is unverified.
-   */
+  /** Create a new thread for this chat session and return its id. */
   ensureThread(env: Env, sessionId: string, user: VisitorInfo): Promise<string>;
 
   /** Deliver a message into the thread — visitor-authored on the way in, and
