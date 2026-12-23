@@ -9,7 +9,7 @@ import type { ChatMessage, ClientEvent, Env, ServerEvent, VisitorInfo } from "./
 import { validateMessageText, validateVisitor } from "./validate.ts";
 import { devAdapter } from "./adapters/dev.ts";
 import { telegramAdapter } from "./adapters/telegram.ts";
-import { REUSE_WINDOW_MS, type InboxAdapter } from "./adapters/types.ts";
+import type { InboxAdapter } from "./adapters/types.ts";
 
 const HISTORY_LIMIT = 100;
 
@@ -192,25 +192,10 @@ export class ChatSessionDO extends DurableObject<Env> {
     try {
       const router = this.routerStub();
 
-      // Thread: keep the stored one, else reuse the visitor's last thread
-      // inside the 90-day window, else create a new one via the adapter.
+      // Thread: keep the stored one, else create a new one via the adapter.
       if (!this.state.threadId) {
-        const reuseRes = await router.fetch(
-          `https://router/by-email?email=${encodeURIComponent(checked.value.email)}`,
-        );
-        const reuse = (await reuseRes.json()) as { threadId: string; updatedAt: number } | null;
-
-        if (
-          reuse?.threadId &&
-          adapter.ownsThread(reuse.threadId) &&
-          Date.now() - reuse.updatedAt < REUSE_WINDOW_MS
-        ) {
-          this.state.threadId = reuse.threadId;
-          this.state.greeted = true; // already greeted when the thread was created
-        } else {
-          this.state.threadId = await adapter.ensureThread(this.env, sessionId, checked.value);
-          this.state.greeted = false;
-        }
+        this.state.threadId = await adapter.ensureThread(this.env, sessionId, checked.value);
+        this.state.greeted = false;
       }
 
       if (!this.state.registered) {

@@ -21,7 +21,7 @@ visitor's site                       Cloudflare                        Telegram
 - **Widget** (`widget/`): zero-dependency Web Component, esbuild → one file.
 - **Worker** (`worker/`): TypeScript, two Durable Objects —
   `ChatSessionDO` (one per conversation: WebSocket + history + thread id,
-  hibernation-friendly) and `RouterDO` (email→thread reuse, thread→session
+  hibernation-friendly) and `RouterDO` (thread→session
   routing for inbound replies).
 - **Demo** (`demo/`): static page hosting the widget + a dev agent console.
 - **Inbox adapters** (`worker/src/adapters/`): seam behind `ensureThread` /
@@ -30,7 +30,7 @@ visitor's site                       Cloudflare                        Telegram
 ## Features
 
 - Name + email capture, real-time two-way chat over one WebSocket
-- One forum topic per conversation; same email within **90 days** reuses it
+- One forum topic per chat session
 - Page-refresh resume: session restored from `localStorage` within **1 hour**
 - Auto-reconnect with exponential backoff (2s → 4s → 8s → 16s → 30s cap)
 - Optional Cloudflare Turnstile on the start form (env-flagged)

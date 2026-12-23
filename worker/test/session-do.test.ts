@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ChatSessionDO } from "../src/session-do.ts";
 import { RouterDO } from "../src/router-do.ts";
+import worker from "../src/index.ts";
 
 // ---- fakes ---------------------------------------------------------------
 
@@ -273,12 +274,10 @@ test("telegram init replaces a registered dev thread for the same email", async 
 
     assert.equal(tg.calls.filter((c) => c === "createForumTopic").length, 1);
     assert.ok(ws.sent.find((e) => e.type === "ready"));
-    const byEmail = await routerFake.stub.fetch(
-      "https://router/by-email?email=ada%40example.com",
-    );
+    const byThread = await routerFake.stub.fetch("https://router/by-thread/42");
     assert.equal(
-      ((await byEmail.json()) as { threadId: string }).threadId,
-      "42",
+      ((await byThread.json()) as { sessionId: string }).sessionId,
+      "telegram-session",
     );
   } finally {
     tg.restore();
@@ -322,30 +321,138 @@ test("telegram re-init replaces a stored dev thread and sends messages to the ne
   }
 });
 
-test("telegram reuses an already registered telegram thread", async () => {
-  const routerFake = fakeRouter();
+/** Telegram-mode worker whose session namespace routes to in-memory DOs. */
+function telegramWorld() {
+  let topic = 70;
   const tg = stubTelegram({
-    createForumTopic: () => ({ ok: true, result: { message_thread_id: 73 } }),
+    createForumTopic: () => ({ ok: true, result: { message_thread_id: ++topic } }),
     sendMessage: () => ({ ok: true, result: {} }),
   });
-  try {
-    const first = await makeSession(
-      fakeCtx("telegram-1"),
-      fakeEnv(routerFake.stub, TELEGRAM_ENV),
-    );
-    await first.webSocketMessage(fakeWs() as never, INIT());
+  const sessions = new Map<string, ChatSessionDO>();
+  const contexts = new Map<string, FakeCtx>();
+  const env = fakeEnv(fakeRouter().stub, {
+    ...TELEGRAM_ENV,
+    TELEGRAM_WEBHOOK_SECRET: "s",
+    CHAT_SESSIONS: {
+      idFromString: (id: string) => id,
+      get: (id: string) => ({
+        fetch: (url: string, init?: RequestInit) =>
+          sessions.get(id)!.fetch(new Request(url, init)),
+      }),
+    },
+  });
 
-    const second = await makeSession(
-      fakeCtx("telegram-2"),
-      fakeEnv(routerFake.stub, TELEGRAM_ENV),
-    );
+  async function connect(sessionId: string, name = "Ada") {
+    const ctx = contexts.get(sessionId) ?? fakeCtx(sessionId);
+    contexts.set(sessionId, ctx);
+    const do_ = await makeSession(ctx, env);
+    sessions.set(sessionId, do_);
     const ws = fakeWs();
-    await second.webSocketMessage(ws as never, INIT());
-    assert.ok(ws.sent.find((e) => e.type === "ready"));
-    assert.equal(tg.calls.filter((c) => c === "createForumTopic").length, 1);
+    ctx.sockets.length = 0;
+    ctx.acceptWebSocket(ws);
+    await do_.webSocketMessage(ws as never, INIT(name));
+    const state = await ctx.storage.get<{ threadId: string }>("state");
+    return {
+      do_,
+      ws,
+      threadId: state!.threadId,
+      ready: ws.sent.find((e) => e.type === "ready"),
+      replies: () => ws.sent.filter((e) => e.type === "message").map((e) => e.data?.text),
+      say: (text: string) =>
+        do_.webSocketMessage(ws as never, JSON.stringify({ type: "message", data: { text } })),
+    };
+  }
+
+  let updateId = 0;
+  async function teamReply(threadId: string, text: string) {
+    const res = await worker.fetch(
+      new Request("https://chat.test/webhook/telegram", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": "s" },
+        body: JSON.stringify({
+          update_id: ++updateId,
+          message: {
+            message_id: updateId,
+            message_thread_id: Number(threadId),
+            text,
+            chat: { id: -1001 },
+            from: { is_bot: false, first_name: "Sam" },
+          },
+        }),
+      }),
+      env as never,
+    );
+    assert.deepEqual(await res.json(), { ok: true });
+  }
+
+  return { tg, connect, teamReply };
+}
+
+test("another session with the same email gets its own thread and none of the first one's", async () => {
+  const { tg, connect, teamReply } = telegramWorld();
+  try {
+    const first = await connect("first");
+    await first.say("where is my order?");
+    const second = await connect("second", "Mallory");
+
+    assert.notEqual(second.threadId, first.threadId);
+    assert.equal(tg.calls.filter((c) => c === "createForumTopic").length, 2);
+    assert.deepEqual(second.ready?.data?.history, []);
+
+    await teamReply(first.threadId, "for the first visitor");
+    assert.deepEqual(second.replies(), []);
+    assert.deepEqual((await connect("second", "Mallory")).ready?.data?.history, []);
   } finally {
     tg.restore();
   }
+});
+
+test("the first visitor keeps receiving replies and writing after the same email connects again", async () => {
+  const { tg, connect, teamReply } = telegramWorld();
+  try {
+    const first = await connect("first");
+    const second = await connect("second", "Mallory");
+
+    await teamReply(first.threadId, "reply one");
+    await first.say("thanks");
+    assert.equal(first.ws.sent.at(-1)?.type, "sent");
+    await teamReply(first.threadId, "reply two");
+
+    assert.deepEqual(first.replies(), ["reply one", "reply two"]);
+    assert.deepEqual(second.replies(), []);
+  } finally {
+    tg.restore();
+  }
+});
+
+test("the same session keeps its thread on re-init and reconnect", async () => {
+  const { tg, connect, teamReply } = telegramWorld();
+  try {
+    const first = await connect("first");
+    await first.say("hello");
+    await first.do_.webSocketMessage(first.ws as never, INIT());
+    await connect("second", "Mallory");
+    const again = await connect("first");
+
+    assert.equal(again.threadId, first.threadId);
+    assert.equal(again.ready?.data?.resumed, true);
+    assert.equal(tg.calls.filter((c) => c === "createForumTopic").length, 2);
+    await teamReply(first.threadId, "welcome back");
+    assert.deepEqual(again.replies(), ["welcome back"]);
+  } finally {
+    tg.restore();
+  }
+});
+
+test("dev adapter gives two sessions with one email different threads", async () => {
+  const env = fakeEnv(fakeRouter().stub);
+  const threadIds: string[] = [];
+  for (const id of ["dev-1", "dev-2"]) {
+    const ctx = fakeCtx(id);
+    await (await makeSession(ctx, env)).webSocketMessage(fakeWs() as never, INIT());
+    threadIds.push((await ctx.storage.get<{ threadId: string }>("state"))!.threadId);
+  }
+  assert.notEqual(threadIds[0], threadIds[1]);
 });
 
 test("concurrent inits on one session serialize and create one topic", async () => {
